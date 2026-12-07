@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meridian-plugins"
+version = "0.1.0"
+description = "Plugin registry, contract suites, and first-party plugins for Meridian"
+requires-python = ">=3.12"
+dependencies = [
+  "httpx>=0.27.0",
+  "pydantic>=2.9.0",
+  "meridian-common",
+]
+
+[project.entry-points."meridian.plugins"]
+openai = "meridian_plugins.providers.openai:OpenAIProvider"
+anthropic = "meridian_plugins.providers.anthropic:AnthropicProvider"
+gemini = "meridian_plugins.providers.gemini:GeminiProvider"
+ollama = "meridian_plugins.providers.ollama:OllamaProvider"
+fake = "meridian_plugins.providers.fake:FakeProvider"
+pii_redactor = "meridian_plugins.guardrails.pii:PIIRedactorGuardrail"
+secret_scanner = "meridian_plugins.guardrails.secrets:SecretScannerGuardrail"
+prompt_injection = "meridian_plugins.guardrails.injection:PromptInjectionGuardrail"
+topic_blocklist = "meridian_plugins.guardrails.blocklist:TopicBlocklistGuardrail"
+output_pii = "meridian_plugins.guardrails.output_pii:OutputPIIGuardrail"
+priority = "meridian_plugins.routers.strategies:PriorityStrategy"
+lowest_cost = "meridian_plugins.routers.strategies:LowestCostStrategy"
+lowest_latency = "meridian_plugins.routers.strategies:LowestLatencyStrategy"
+weighted = "meridian_plugins.routers.strategies:WeightedStrategy"
+exact_match = "meridian_plugins.evaluators.builtin:ExactMatchEvaluator"
+regex = "meridian_plugins.evaluators.builtin:RegexEvaluator"
+json_schema = "meridian_plugins.evaluators.builtin:JsonSchemaEvaluator"
+similarity = "meridian_plugins.evaluators.builtin:SimilarityEvaluator"
+llm_judge = "meridian_plugins.evaluators.builtin:LLMJudgeEvaluator"
+webhook = "meridian_plugins.notifiers.notifiers:WebhookNotifier"
+slack = "meridian_plugins.notifiers.notifiers:SlackNotifier"
+email = "meridian_plugins.notifiers.notifiers:EmailNotifier"
+
+[tool.setuptools.packages.find]
+where = ["src"]
