@@ -72,6 +72,12 @@ def create_control_plane_app(
 
     app.include_router(admin_router)
     app.include_router(analytics_router)
+    try:
+        from meridian_evals import eval_router
+
+        app.include_router(eval_router)
+    except ImportError:
+        pass
     for r in extra_routers or []:
         app.include_router(r)
     return app
