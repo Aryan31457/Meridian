@@ -26,6 +26,7 @@ class EventEmitter:
         sink: BatchSink | None = None,
         kafka_bootstrap: str | None = None,
         kafka_enabled: bool = False,
+        ingest_http_url: str = "",
     ) -> None:
         self._queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(
             maxsize=max_queue_size
@@ -36,6 +37,8 @@ class EventEmitter:
         self._sink = sink
         self._kafka_bootstrap = kafka_bootstrap
         self._kafka_enabled = kafka_enabled
+        self._ingest_http_url = ingest_http_url.strip()
+        self._http_client: Any = None
         self._producer: Any = None
         self._task: asyncio.Task[None] | None = None
         self.recent_events: list[tuple[str, dict[str, Any]]] = []
@@ -53,6 +56,10 @@ class EventEmitter:
                 await self._producer.start()
             except Exception:
                 self._producer = None
+        if self._ingest_http_url:
+            import httpx
+
+            self._http_client = httpx.AsyncClient(timeout=1.5)
         if self._task is None:
             self._task = asyncio.create_task(self._drain_loop())
 
@@ -67,6 +74,10 @@ class EventEmitter:
             with contextlib.suppress(Exception):
                 await self._producer.stop()
             self._producer = None
+        if self._http_client is not None:
+            with contextlib.suppress(Exception):
+                await self._http_client.aclose()
+            self._http_client = None
 
     def emit(self, topic: str, event: RequestEvent | SpanEvent | dict[str, Any]) -> None:
         payload = event.model_dump(mode="json") if hasattr(event, "model_dump") else dict(event)
@@ -132,6 +143,14 @@ class EventEmitter:
         if self._sink is not None:
             try:
                 await self._sink(topic, batch)
+            except Exception:
+                EVENTS_DROPPED_TOTAL.labels(topic).inc(len(batch))
+
+        if self._http_client is not None and self._ingest_http_url:
+            try:
+                await self._http_client.post(
+                    self._ingest_http_url, json={"topic": topic, "events": batch}
+                )
             except Exception:
                 EVENTS_DROPPED_TOTAL.labels(topic).inc(len(batch))
 

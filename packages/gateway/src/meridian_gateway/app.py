@@ -8,6 +8,8 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from meridian_common.crypto import EnvelopeCrypto
+from meridian_common.db import DatabaseManager
 from meridian_common.errors import MeridianError
 from meridian_common.pricing import CostCalculator
 from meridian_common.settings import MeridianSettings
@@ -15,6 +17,7 @@ from meridian_common.telemetry import configure_logging, loop_lag_monitor
 from meridian_plugins.registry import PluginRegistry
 
 from meridian_gateway.api.routes import router as gateway_router
+from meridian_gateway.auth.db_loader import build_db_key_loader
 from meridian_gateway.auth.verifier import InMemoryKeyStore, KeyLoader, KeyVerifier
 from meridian_gateway.cache.semantic import ExactAndSemanticCache
 from meridian_gateway.events.emitter import EventEmitter
@@ -40,7 +43,14 @@ def create_gateway_app(
     configure_logging(cfg.log_level)
 
     store = key_store or InMemoryKeyStore()
-    loader = key_loader or store.load_by_prefix
+    db_mgr: DatabaseManager | None = None
+    if key_loader is not None:
+        loader = key_loader
+    elif key_store is not None:
+        loader = key_store.load_by_prefix
+    else:
+        db_mgr = DatabaseManager(cfg.database_url)
+        loader = build_db_key_loader(db_mgr, EnvelopeCrypto(cfg.master_key))
     verifier = KeyVerifier(loader)
     reg = registry or PluginRegistry()
     if not reg.list_providers():
@@ -51,6 +61,7 @@ def create_gateway_app(
         spill_dir=cfg.event_spill_dir,
         kafka_bootstrap=cfg.kafka_bootstrap_servers,
         kafka_enabled=cfg.kafka_enabled,
+        ingest_http_url=cfg.analytics_ingest_url,
     )
     cost_calc = CostCalculator()
     limiter = RateBudgetLimiter(
@@ -94,6 +105,8 @@ def create_gateway_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if db_mgr is not None:
+            await db_mgr.create_schema()
         await reg.setup_all()
         await ev_emitter.start()
         lag_task = asyncio.create_task(loop_lag_monitor())
@@ -109,6 +122,8 @@ def create_gateway_app(
                 await flush_task
             await ev_emitter.stop()
             await reg.teardown_all()
+            if db_mgr is not None:
+                await db_mgr.close()
 
     app = FastAPI(title="Meridian Gateway", version="0.1.0", lifespan=lifespan)
     app.state.settings = cfg

@@ -27,6 +27,7 @@ class MeridianSettings(BaseSettings):
     # Kafka / Redpanda
     kafka_bootstrap_servers: str = "localhost:9092"
     kafka_enabled: bool = False
+    analytics_ingest_url: str = ""
     event_queue_size: int = 10000
     event_spill_dir: str = ".meridian_spill"
 
