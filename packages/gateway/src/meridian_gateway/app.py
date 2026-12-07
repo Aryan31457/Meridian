@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from meridian_common.errors import MeridianError
+from meridian_common.pricing import CostCalculator
+from meridian_common.settings import MeridianSettings
+from meridian_common.telemetry import configure_logging, loop_lag_monitor
+from meridian_plugins.registry import PluginRegistry
+
+from meridian_gateway.api.routes import router as gateway_router
+from meridian_gateway.auth.verifier import InMemoryKeyStore, KeyLoader, KeyVerifier
+from meridian_gateway.events.emitter import EventEmitter
+from meridian_gateway.pipeline.runner import RequestPipeline
+
+
+def create_gateway_app(
+    *,
+    settings: MeridianSettings | None = None,
+    registry: PluginRegistry | None = None,
+    key_loader: KeyLoader | None = None,
+    key_store: InMemoryKeyStore | None = None,
+    emitter: EventEmitter | None = None,
+    extra_pipeline_kwargs: dict[str, Any] | None = None,
+) -> FastAPI:
+    cfg = settings or MeridianSettings()
+    configure_logging(cfg.log_level)
+
+    store = key_store or InMemoryKeyStore()
+    loader = key_loader or store.load_by_prefix
+    verifier = KeyVerifier(loader)
+    reg = registry or PluginRegistry()
+    if not reg.list_providers():
+        reg.register_builtins()
+
+    ev_emitter = emitter or EventEmitter(
+        max_queue_size=cfg.event_queue_size,
+        spill_dir=cfg.event_spill_dir,
+        kafka_bootstrap=cfg.kafka_bootstrap_servers,
+        kafka_enabled=cfg.kafka_enabled,
+    )
+    pipeline = RequestPipeline(
+        settings=cfg,
+        registry=reg,
+        verifier=verifier,
+        emitter=ev_emitter,
+        cost_calc=CostCalculator(),
+        **(extra_pipeline_kwargs or {}),
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        await reg.setup_all()
+        await ev_emitter.start()
+        lag_task = asyncio.create_task(loop_lag_monitor())
+        flush_task = asyncio.create_task(verifier.run_last_used_loop())
+        try:
+            yield
+        finally:
+            lag_task.cancel()
+            flush_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await lag_task
+            with contextlib.suppress(asyncio.CancelledError):
+                await flush_task
+            await ev_emitter.stop()
+            await reg.teardown_all()
+
+    app = FastAPI(title="Meridian Gateway", version="0.1.0", lifespan=lifespan)
+    app.state.settings = cfg
+    app.state.registry = reg
+    app.state.key_store = store
+    app.state.verifier = verifier
+    app.state.emitter = ev_emitter
+    app.state.pipeline = pipeline
+
+    @app.exception_handler(MeridianError)
+    async def meridian_error_handler(_req: Request, exc: MeridianError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=exc.to_envelope().model_dump(),
+            headers=exc.headers,
+        )
+
+    app.include_router(gateway_router)
+    return app
+
+
+app = create_gateway_app()

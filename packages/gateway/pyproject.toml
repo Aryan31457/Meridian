@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meridian-gateway"
+version = "0.1.0"
+description = "Meridian async LLM gateway data plane"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115.0",
+  "uvicorn>=0.32.0",
+  "httpx>=0.27.0",
+  "pydantic>=2.9.0",
+  "redis>=5.2.0",
+  "aiokafka>=0.12.0",
+  "sqlalchemy>=2.0.36",
+  "meridian-common",
+  "meridian-plugins",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
