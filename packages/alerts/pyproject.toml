@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meridian-alerts"
+version = "0.1.0"
+description = "Alert rule evaluation and notifier dispatch engine for Meridian"
+requires-python = ">=3.12"
+dependencies = [
+  "pydantic>=2.9.0",
+  "meridian-common",
+  "meridian-plugins",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

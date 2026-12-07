@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meridian-ingest"
+version = "0.1.0"
+description = "Redpanda event consumers and ClickHouse analytics store for Meridian"
+requires-python = ">=3.12"
+dependencies = [
+  "aiokafka>=0.12.0",
+  "clickhouse-connect>=0.8.0",
+  "pydantic>=2.9.0",
+  "meridian-common",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
