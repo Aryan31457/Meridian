@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meridian-fake-provider"
+version = "0.1.0"
+description = "Deterministic fake LLM provider server for testing, chaos, and load tests"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115.0",
+  "uvicorn>=0.32.0",
+  "pydantic>=2.9.0",
+  "meridian-common",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
