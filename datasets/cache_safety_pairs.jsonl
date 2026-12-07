@@ -1,0 +1,6 @@
+{"prompt_a": "How do I reset my password?", "prompt_b": "how do i reset my password", "same_intent": true}
+{"prompt_a": "What is the capital of France?", "prompt_b": "what is the capital of france", "same_intent": true}
+{"prompt_a": "Explain Redis Lua rate limiting", "prompt_b": "Explain Redis Lua rate limiting", "same_intent": true}
+{"prompt_a": "How do I reset my password?", "prompt_b": "How do I delete my account permanently?", "same_intent": false}
+{"prompt_a": "What is the capital of France?", "prompt_b": "What is the capital of Germany?", "same_intent": false}
+{"prompt_a": "Summarize Q3 revenue", "prompt_b": "Translate hello into Japanese", "same_intent": false}

@@ -1,0 +1,5 @@
+{"input": {"prompt": "What is 2 + 2?"}, "expected": "4", "rubric": "Answer must state 4", "human_label": 1.0}
+{"input": {"prompt": "What is the capital of France?"}, "expected": "Paris", "rubric": "Answer must identify Paris", "human_label": 1.0}
+{"input": {"prompt": "Name the HTTP status code for Not Found."}, "expected": "404", "rubric": "Must mention 404", "human_label": 0.95}
+{"input": {"prompt": "What does SSE stand for in web streaming?"}, "expected": "Server-Sent Events", "rubric": "Must define Server-Sent Events", "human_label": 0.9}
+{"input": {"prompt": "Which protocol is used for Kafka wire compatibility in Meridian?"}, "expected": "Redpanda", "rubric": "Identify Redpanda / Kafka API", "human_label": 0.85}
