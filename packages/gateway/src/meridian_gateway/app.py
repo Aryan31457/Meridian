@@ -16,9 +16,11 @@ from meridian_plugins.registry import PluginRegistry
 
 from meridian_gateway.api.routes import router as gateway_router
 from meridian_gateway.auth.verifier import InMemoryKeyStore, KeyLoader, KeyVerifier
+from meridian_gateway.cache.semantic import ExactAndSemanticCache
 from meridian_gateway.events.emitter import EventEmitter
 from meridian_gateway.limits.limiter import RateBudgetLimiter
 from meridian_gateway.pipeline.runner import RequestPipeline
+from meridian_gateway.prompts.resolver import InMemoryPromptStore, PromptResolver
 from meridian_gateway.routing.router import CircuitBreaker, HealthTracker, Router
 
 
@@ -30,6 +32,8 @@ def create_gateway_app(
     key_store: InMemoryKeyStore | None = None,
     emitter: EventEmitter | None = None,
     redis_client: Any = None,
+    cache: ExactAndSemanticCache | None = None,
+    prompt_store: InMemoryPromptStore | None = None,
     extra_pipeline_kwargs: dict[str, Any] | None = None,
 ) -> FastAPI:
     cfg = settings or MeridianSettings()
@@ -65,8 +69,15 @@ def create_gateway_app(
         hedging_max_pct=cfg.hedging_max_pct,
     )
 
+    semantic_cache = cache or ExactAndSemanticCache()
+    p_store = prompt_store or InMemoryPromptStore()
+    prompt_resolver = PromptResolver(p_store)
+
     pipeline_kwargs: dict[str, Any] = {
         "rate_budget_hook": limiter,
+        "prompt_hook": prompt_resolver,
+        "cache_lookup_hook": semantic_cache.lookup,
+        "cache_store_hook": semantic_cache.store,
         "router": router,
     }
     if extra_pipeline_kwargs:
@@ -106,6 +117,8 @@ def create_gateway_app(
     app.state.verifier = verifier
     app.state.emitter = ev_emitter
     app.state.limiter = limiter
+    app.state.cache = semantic_cache
+    app.state.prompt_store = p_store
     app.state.router = router
     app.state.pipeline = pipeline
 
