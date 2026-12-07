@@ -1,0 +1,129 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: meridian
+      POSTGRES_PASSWORD: meridian_dev_password
+      POSTGRES_DB: meridian
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ../../packages/common/src/meridian_common/db/migrations/0001_initial.sql:/docker-entrypoint-initdb.d/0001_initial.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U meridian"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redpanda:
+    image: redpandadata/redpanda:v24.2.5
+    command:
+      - redpanda start
+      - --overprovisioned
+      - --smp 1
+      - --memory 512M
+      - --reserve-memory 0M
+      - --node-id 0
+      - --kafka-addr internal://0.0.0.0:29092,external://0.0.0.0:9092
+      - --advertise-kafka-addr internal://redpanda:29092,external://localhost:9092
+    ports:
+      - "9092:9092"
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    volumes:
+      - ch_data:/var/lib/clickhouse
+      - ../../packages/ingest/src/meridian_ingest/clickhouse_ddl.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+
+  fake-provider:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile.python
+    command: ["uvicorn", "meridian_fake_provider.app:app", "--host", "0.0.0.0", "--port", "9100"]
+    ports:
+      - "9100:9100"
+
+  gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile.python
+    command: ["uvicorn", "meridian_gateway.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    environment:
+      MERIDIAN_DATABASE_URL: postgresql+asyncpg://meridian:meridian_dev_password@postgres:5432/meridian
+      MERIDIAN_REDIS_URL: redis://redis:6379/0
+      MERIDIAN_KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
+      MERIDIAN_KAFKA_ENABLED: "true"
+      FAKE_PROVIDER_BASE_URL: http://fake-provider:9100
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  control-plane:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile.python
+    command: ["uvicorn", "meridian_control_plane.app:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      MERIDIAN_DATABASE_URL: postgresql+asyncpg://meridian:meridian_dev_password@postgres:5432/meridian
+      MERIDIAN_CLICKHOUSE_HOST: clickhouse
+      MERIDIAN_CLICKHOUSE_ENABLED: "true"
+      MERIDIAN_KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
+    ports:
+      - "8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  dashboard:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile.dashboard
+    environment:
+      NEXT_PUBLIC_CONTROL_PLANE_URL: http://localhost:8001
+    ports:
+      - "3000:3000"
+    depends_on:
+      - control-plane
+
+  otel-collector:
+    image: otel/opentelemetry-collector:0.114.0
+    command: ["--config=/etc/otel-collector.yaml"]
+    volumes:
+      - ./otel-collector.yaml:/etc/otel-collector.yaml:ro
+    ports:
+      - "4317:4317"
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    ports:
+      - "3001:3000"
+
+volumes:
+  pg_data:
+  ch_data:

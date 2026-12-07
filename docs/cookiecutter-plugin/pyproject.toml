@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meridian-plugin-example"
+version = "0.1.0"
+description = "Example third-party Meridian guardrail plugin"
+requires-python = ">=3.12"
+dependencies = ["meridian-common", "meridian-plugins"]
+
+[project.entry-points."meridian.plugins"]
+example_guardrail = "meridian_plugin_example:ExampleGuardrail"
