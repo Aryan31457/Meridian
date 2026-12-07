@@ -1,0 +1,52 @@
+[project]
+name = "meridian-workspace"
+version = "0.1.0"
+description = "Meridian: Open-Source LLM Control Plane"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+
+[tool.uv.workspace]
+members = ["packages/*", "sdk"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S"]
+ignore = ["S101", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+"packages/**/tests/**" = ["S101", "S105", "S106"]
+"scripts/**" = ["S105", "S106"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+warn_unused_ignores = true
+disallow_any_generics = true
+ignore_missing_imports = true
+mypy_path = [
+  "packages/common/src",
+  "packages/plugins/src",
+  "packages/fake_provider/src",
+  "packages/gateway/src",
+  "packages/control_plane/src",
+  "packages/ingest/src",
+  "packages/evals/src",
+  "packages/alerts/src",
+  "sdk/src",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests", "packages"]
+markers = [
+  "integration: marks tests requiring external services",
+  "load: marks performance/load tests",
+  "chaos: marks failure-injection chaos tests",
+]
