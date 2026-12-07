@@ -1,0 +1,37 @@
+replicaCount:
+  gateway: 2
+  controlPlane: 1
+  dashboard: 1
+
+image:
+  repository: ghcr.io/meridian/meridian
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+dashboardImage:
+  repository: ghcr.io/meridian/dashboard
+  tag: "0.1.0"
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 12
+  targetCPUUtilizationPercentage: 70
+  targetLoopLagSeconds: "0.02"
+
+canary:
+  enabled: false
+  weightPercent: 10
+
+resources:
+  gateway:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+
+env:
+  MERIDIAN_ENV: production
+  MERIDIAN_REDIS_REQUIRED: "false"

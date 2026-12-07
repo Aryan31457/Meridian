@@ -1,0 +1,28 @@
+name: Meridian Eval Quality Gate
+
+on:
+  pull_request:
+    paths:
+      - "datasets/**"
+      - "packages/evals/**"
+      - "packages/plugins/**"
+
+jobs:
+  eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Meridian workspace
+        run: |
+          pip install fastapi uvicorn httpx pydantic pydantic-settings "sqlalchemy>=2.0.36,<2.1" \
+            aiosqlite cryptography tiktoken prometheus-client opentelemetry-api opentelemetry-sdk \
+            structlog pytest pytest-asyncio respx typer pyyaml
+          pip install --no-deps --no-build-isolation \
+            -e packages/common -e packages/plugins -e packages/fake_provider \
+            -e packages/gateway -e packages/ingest -e packages/alerts \
+            -e packages/evals -e packages/control_plane -e sdk
+      - name: Run eval gate and safety dataset checks
+        run: pytest packages/evals -v

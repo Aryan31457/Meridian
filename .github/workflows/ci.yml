@@ -1,0 +1,49 @@
+name: Meridian CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-quality-and-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies and workspace packages
+        run: |
+          pip install --upgrade pip
+          pip install fastapi uvicorn httpx pydantic pydantic-settings "sqlalchemy>=2.0.36,<2.1" \
+            aiosqlite asyncpg redis aiokafka clickhouse-connect cryptography tiktoken \
+            prometheus-client opentelemetry-api opentelemetry-sdk structlog openai \
+            pytest pytest-asyncio hypothesis respx ruff mypy typer pyyaml
+          pip install --no-deps --no-build-isolation \
+            -e packages/common -e packages/plugins -e packages/fake_provider \
+            -e packages/gateway -e packages/ingest -e packages/alerts \
+            -e packages/evals -e packages/control_plane -e sdk
+      - name: Lint with ruff
+        run: ruff check .
+      - name: Typecheck with mypy
+        run: mypy packages sdk
+      - name: Run unit and integration test suites
+        run: pytest -v
+
+  dashboard-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
