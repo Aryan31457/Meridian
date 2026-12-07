@@ -4,10 +4,23 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from meridian_ingest import AnalyticsStore
+from pydantic import BaseModel
 
 from meridian_control_plane.rbac import ActorContext, require_permission
 
 router = APIRouter(prefix="/analytics/v1", tags=["analytics"])
+
+
+class IngestBatchReq(BaseModel):
+    topic: str
+    events: list[dict[str, Any]]
+
+
+@router.post("/ingest")
+async def analytics_ingest(body: IngestBatchReq, request: Request) -> dict[str, int]:
+    worker = request.app.state.ingest_worker
+    await worker.handle_batch(body.topic, body.events)
+    return {"ingested": len(body.events)}
 
 
 def _store(request: Request) -> AnalyticsStore:
