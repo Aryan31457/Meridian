@@ -17,7 +17,9 @@ from meridian_plugins.registry import PluginRegistry
 from meridian_gateway.api.routes import router as gateway_router
 from meridian_gateway.auth.verifier import InMemoryKeyStore, KeyLoader, KeyVerifier
 from meridian_gateway.events.emitter import EventEmitter
+from meridian_gateway.limits.limiter import RateBudgetLimiter
 from meridian_gateway.pipeline.runner import RequestPipeline
+from meridian_gateway.routing.router import CircuitBreaker, HealthTracker, Router
 
 
 def create_gateway_app(
@@ -27,6 +29,7 @@ def create_gateway_app(
     key_loader: KeyLoader | None = None,
     key_store: InMemoryKeyStore | None = None,
     emitter: EventEmitter | None = None,
+    redis_client: Any = None,
     extra_pipeline_kwargs: dict[str, Any] | None = None,
 ) -> FastAPI:
     cfg = settings or MeridianSettings()
@@ -45,13 +48,37 @@ def create_gateway_app(
         kafka_bootstrap=cfg.kafka_bootstrap_servers,
         kafka_enabled=cfg.kafka_enabled,
     )
+    cost_calc = CostCalculator()
+    limiter = RateBudgetLimiter(
+        redis_client=redis_client,
+        redis_timeout_ms=cfg.redis_timeout_ms,
+        emitter=ev_emitter,
+        cost_calc=cost_calc,
+    )
+    breaker = CircuitBreaker(redis_client=redis_client)
+    health = HealthTracker()
+    router = Router(
+        registry=reg,
+        breaker=breaker,
+        health=health,
+        hedging_enabled=cfg.hedging_enabled,
+        hedging_max_pct=cfg.hedging_max_pct,
+    )
+
+    pipeline_kwargs: dict[str, Any] = {
+        "rate_budget_hook": limiter,
+        "router": router,
+    }
+    if extra_pipeline_kwargs:
+        pipeline_kwargs.update(extra_pipeline_kwargs)
+
     pipeline = RequestPipeline(
         settings=cfg,
         registry=reg,
         verifier=verifier,
         emitter=ev_emitter,
-        cost_calc=CostCalculator(),
-        **(extra_pipeline_kwargs or {}),
+        cost_calc=cost_calc,
+        **pipeline_kwargs,
     )
 
     @asynccontextmanager
@@ -78,6 +105,8 @@ def create_gateway_app(
     app.state.key_store = store
     app.state.verifier = verifier
     app.state.emitter = ev_emitter
+    app.state.limiter = limiter
+    app.state.router = router
     app.state.pipeline = pipeline
 
     @app.exception_handler(MeridianError)
