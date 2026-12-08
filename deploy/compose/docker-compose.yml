@@ -65,7 +65,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/compose/Dockerfile.python
-    command: ["uvicorn", "meridian_gateway.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    command: ["uvicorn", "meridian_gateway.app:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       MERIDIAN_DATABASE_URL: postgresql+asyncpg://meridian:meridian_dev_password@postgres:5432/meridian
       MERIDIAN_REDIS_URL: redis://redis:6379/0
@@ -128,8 +128,13 @@ services:
 
   grafana:
     image: grafana/grafana:11.3.0
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
       - "3001:3000"
+    depends_on:
+      - prometheus
 
 volumes:
   pg_data:
