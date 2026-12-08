@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import structlog
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from meridian_alerts import AlertEngine
@@ -43,9 +44,16 @@ def create_control_plane_app(
         await db_mgr.create_schema()
         await reg.setup_all()
         analytics_store.connect_clickhouse()
+        if cfg.kafka_enabled:
+            try:
+                await ingest_worker.start_kafka()
+            except Exception as exc:
+                structlog.get_logger(__name__).warning("kafka_start_failed", error=str(exc))
         try:
             yield
         finally:
+            if cfg.kafka_enabled:
+                await ingest_worker.stop_kafka()
             await reg.teardown_all()
             await db_mgr.close()
 
