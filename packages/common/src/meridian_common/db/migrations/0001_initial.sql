@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS budgets (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   scope_type TEXT NOT NULL CHECK (scope_type IN ('org','project','key')),
   scope_id UUID NOT NULL,
-  window TEXT NOT NULL CHECK (window IN ('day','month')),
+  "window" TEXT NOT NULL CHECK ("window" IN ('day','month')),
   limit_usd NUMERIC(12,4) NOT NULL,
   thresholds NUMERIC[] NOT NULL DEFAULT '{0.5,0.8,1.0}'
 );
@@ -110,6 +110,16 @@ CREATE TABLE IF NOT EXISTS prompt_deployments (
   environment TEXT NOT NULL,
   split JSONB NOT NULL,
   PRIMARY KEY (prompt_id, environment)
+);
+
+CREATE TABLE IF NOT EXISTS cache_policies (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id UUID NOT NULL,
+  route TEXT NOT NULL DEFAULT '*',
+  mode TEXT NOT NULL DEFAULT 'semantic',
+  ttl_seconds INT NOT NULL DEFAULT 3600,
+  similarity_threshold DOUBLE PRECISION NOT NULL DEFAULT 0.92,
+  UNIQUE (project_id, route)
 );
 
 CREATE TABLE IF NOT EXISTS cache_entries (
