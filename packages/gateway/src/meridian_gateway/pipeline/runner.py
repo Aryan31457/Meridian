@@ -449,9 +449,10 @@ class RequestPipeline:
             except Exception as exc:
                 logger.warning("rate_budget_settle_failed", error=str(exc))
 
-        proj_id = ctx.key_record.project_id if ctx.key_record else "anonymous"
-        org_id = ctx.key_record.org_id if ctx.key_record else "anonymous"
-        key_id = ctx.key_record.key_id if ctx.key_record else "anonymous"
+        zero_uuid = "00000000-0000-0000-0000-000000000000"
+        proj_id = ctx.key_record.project_id if ctx.key_record else zero_uuid
+        org_id = ctx.key_record.org_id if ctx.key_record else zero_uuid
+        key_id = ctx.key_record.key_id if ctx.key_record else zero_uuid
 
         REQUESTS_TOTAL.labels(
             proj_id,
