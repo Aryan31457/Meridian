@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import uuid
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
@@ -12,6 +13,22 @@ from meridian_common.events import RequestEvent, SpanEvent
 from meridian_common.settings import MeridianSettings
 
 logger = structlog.get_logger(__name__)
+
+
+def _coerce_uuid(val: Any) -> str:
+    try:
+        return str(uuid.UUID(str(val)))
+    except Exception:
+        return "00000000-0000-0000-0000-000000000000"
+
+
+def _coerce_nullable_uuid(val: Any) -> str | None:
+    if val is None or val == "":
+        return None
+    try:
+        return str(uuid.UUID(str(val)))
+    except Exception:
+        return None
 
 
 class AnalyticsStore:
@@ -79,13 +96,13 @@ class AnalyticsStore:
                     datetime.fromisoformat(str(r["ts"]).replace("Z", "+00:00"))
                     if isinstance(r.get("ts"), str)
                     else r.get("ts", datetime.now(UTC)),
-                    r["request_id"],
-                    r["trace_id"],
-                    r["span_id"],
-                    r.get("parent_span_id"),
-                    r["org_id"],
-                    r["project_id"],
-                    r["key_id"],
+                    _coerce_uuid(r["request_id"]),
+                    _coerce_uuid(r["trace_id"]),
+                    _coerce_uuid(r["span_id"]),
+                    _coerce_nullable_uuid(r.get("parent_span_id")),
+                    _coerce_uuid(r["org_id"]),
+                    _coerce_uuid(r["project_id"]),
+                    _coerce_uuid(r["key_id"]),
                     r.get("end_user", ""),
                     r.get("alias", ""),
                     r.get("provider", ""),
@@ -109,9 +126,12 @@ class AnalyticsStore:
                 ]
                 for r in rows
             ]
-            await asyncio.to_thread(
-                self._ch_client.insert, "requests", data, column_names=cols
-            )
+            try:
+                await asyncio.to_thread(
+                    self._ch_client.insert, "requests", data, column_names=cols
+                )
+            except Exception as exc:
+                logger.warning("clickhouse_insert_failed", error=str(exc), count=len(rows))
 
     async def insert_spans(self, rows: list[dict[str, Any]]) -> None:
         for r in rows:
@@ -289,15 +309,21 @@ class IngestWorker:
     async def _consume_loop(self) -> None:
         assert self._consumer is not None
         while True:
-            result = await self._consumer.getmany(timeout_ms=500, max_records=self.batch_size)
-            for tp, records in result.items():
-                batch: list[dict[str, Any]] = []
-                for rec in records:
-                    try:
-                        batch.append(json.loads(rec.value.decode("utf-8")))
-                    except Exception as exc:
-                        self.store.record_dlq(tp.topic, repr(rec.value), str(exc))
-                if batch:
-                    await self.handle_batch(tp.topic, batch)
-            if result:
-                await self._consumer.commit()
+            try:
+                result = await self._consumer.getmany(timeout_ms=500, max_records=self.batch_size)
+                for tp, records in result.items():
+                    batch: list[dict[str, Any]] = []
+                    for rec in records:
+                        try:
+                            batch.append(json.loads(rec.value.decode("utf-8")))
+                        except Exception as exc:
+                            self.store.record_dlq(tp.topic, repr(rec.value), str(exc))
+                    if batch:
+                        await self.handle_batch(tp.topic, batch)
+                if result:
+                    await self._consumer.commit()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("ingest_consume_loop_error", error=str(exc))
+                await asyncio.sleep(1.0)
