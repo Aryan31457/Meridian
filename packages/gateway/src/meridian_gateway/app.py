@@ -107,6 +107,17 @@ def create_gateway_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if db_mgr is not None:
             await db_mgr.create_schema()
+        auto_redis = None
+        if redis_client is None and cfg.redis_url and cfg.env != "test":
+            try:
+                import redis.asyncio as aioredis
+
+                cand = aioredis.from_url(cfg.redis_url, socket_timeout=0.5)
+                await cand.ping()
+                auto_redis = cand
+                limiter.set_redis(cand)
+            except Exception:
+                auto_redis = None
         await reg.setup_all()
         await ev_emitter.start()
         lag_task = asyncio.create_task(loop_lag_monitor())
@@ -122,6 +133,8 @@ def create_gateway_app(
                 await flush_task
             await ev_emitter.stop()
             await reg.teardown_all()
+            if auto_redis is not None:
+                await auto_redis.aclose()
             if db_mgr is not None:
                 await db_mgr.close()
 

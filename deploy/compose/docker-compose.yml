@@ -42,6 +42,10 @@ services:
 
   clickhouse:
     image: clickhouse/clickhouse-server:24.8-alpine
+    environment:
+      CLICKHOUSE_USER: meridian
+      CLICKHOUSE_PASSWORD: meridian_dev_password
+      CLICKHOUSE_DB: meridian
     ports:
       - "8123:8123"
       - "9000:9000"
@@ -85,8 +89,11 @@ services:
     environment:
       MERIDIAN_DATABASE_URL: postgresql+asyncpg://meridian:meridian_dev_password@postgres:5432/meridian
       MERIDIAN_CLICKHOUSE_HOST: clickhouse
+      MERIDIAN_CLICKHOUSE_USER: meridian
+      MERIDIAN_CLICKHOUSE_PASSWORD: meridian_dev_password
       MERIDIAN_CLICKHOUSE_ENABLED: "true"
       MERIDIAN_KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
+      MERIDIAN_KAFKA_ENABLED: "true"
     ports:
       - "8001:8001"
     depends_on:
