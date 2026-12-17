@@ -603,3 +603,32 @@ async def test_saved_connection(
         "result": result,
         "connection": mgr.serialize_connection(updated) if updated else None,
     }
+
+
+@router.get("/connections/{conn_id}/explore")
+async def explore_connection(
+    conn_id: str,
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    actor: ActorContext = Depends(require_permission("read")),
+) -> dict[str, Any]:
+    """MongoDB-style workspace payload for a clicked Meridian connection."""
+    row = await _repo(request).get_connection(conn_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    mgr = _conn_mgr(request)
+    analytics = request.app.state.analytics
+    # Filter by connection_id if ingested through a named Kafka worker, else show global telemetry
+    conn_reqs = analytics.query_requests(connection_id=row.id, limit=limit)
+    conn_spans = analytics.query_spans(connection_id=row.id, limit=limit)
+    summary = analytics.query_summary(connection_id=row.id)
+    if not conn_reqs and row.connector_type in {"clickhouse", "redis", "otel", "provider"}:
+        conn_reqs = analytics.query_requests(limit=limit)
+        conn_spans = analytics.query_spans(limit=limit)
+        summary = analytics.query_summary()
+    return {
+        "connection": mgr.serialize_connection(row),
+        "summary": summary,
+        "requests": conn_reqs,
+        "spans": conn_spans,
+    }

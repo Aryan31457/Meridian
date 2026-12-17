@@ -147,12 +147,14 @@ class AnalyticsStore:
         *,
         project_id: str | None = None,
         prompt_version: int | None = None,
+        connection_id: str | None = None,
     ) -> dict[str, Any]:
         filtered = [
             r
             for r in self._requests
             if (project_id is None or r.get("project_id") == project_id)
             and (prompt_version is None or int(r.get("prompt_version", 0)) == prompt_version)
+            and (connection_id is None or r.get("connection_id") == connection_id)
         ]
         total = len(filtered)
         if total == 0:
@@ -213,6 +215,7 @@ class AnalyticsStore:
         status_code: int | None = None,
         end_user: str | None = None,
         request_id: str | None = None,
+        connection_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -224,8 +227,22 @@ class AnalyticsStore:
             and (status_code is None or int(r.get("status_code", 0)) == status_code)
             and (end_user is None or r.get("end_user") == end_user)
             and (request_id is None or r.get("request_id") == request_id)
+            and (connection_id is None or r.get("connection_id") == connection_id)
         ]
         return rows[offset : offset + limit]
+
+    def query_spans(
+        self,
+        *,
+        connection_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        rows = [
+            s
+            for s in reversed(self._spans)
+            if connection_id is None or s.get("connection_id") == connection_id
+        ]
+        return rows[:limit]
 
     def query_trace(self, trace_id: str, *, project_id: str | None = None) -> dict[str, Any]:
         spans = [
@@ -260,12 +277,16 @@ class IngestWorker:
         topics: list[str] | None = None,
         group_id: str = "meridian-ingest-workers",
         batch_size: int = 1000,
+        source_connection_id: str | None = None,
+        source_cluster: str | None = None,
     ) -> None:
         self.store = store
         self.bootstrap_servers = bootstrap_servers
         self.topics = topics or ["meridian.requests", "meridian.spans"]
         self.group_id = group_id
         self.batch_size = batch_size
+        self.source_connection_id = source_connection_id
+        self.source_cluster = source_cluster or bootstrap_servers
         self._consumer: Any = None
         self._task: asyncio.Task[None] | None = None
 
@@ -277,10 +298,18 @@ class IngestWorker:
             try:
                 if topic == "meridian.requests":
                     parsed = RequestEvent.model_validate(ev)
-                    valid_reqs.append(parsed.model_dump(mode="json"))
+                    dumped = parsed.model_dump(mode="json")
+                    if self.source_connection_id:
+                        dumped["connection_id"] = self.source_connection_id
+                        dumped["source_cluster"] = self.source_cluster
+                    valid_reqs.append(dumped)
                 elif topic == "meridian.spans":
                     parsed_span = SpanEvent.model_validate(ev)
-                    valid_spans.append(parsed_span.model_dump(mode="json"))
+                    dumped_span = parsed_span.model_dump(mode="json")
+                    if self.source_connection_id:
+                        dumped_span["connection_id"] = self.source_connection_id
+                        dumped_span["source_cluster"] = self.source_cluster
+                    valid_spans.append(dumped_span)
             except Exception as exc:
                 self.store.record_dlq(topic, json.dumps(ev, default=str), str(exc))
 

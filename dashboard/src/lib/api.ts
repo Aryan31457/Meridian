@@ -102,6 +102,13 @@ export interface ConnectionTestResult {
   tested_at: string;
 }
 
+export interface ConnectionExplorePayload {
+  connection: ServiceConnectionRow;
+  summary: AnalyticsSummary;
+  requests: RequestTraceRow[];
+  spans: Array<Record<string, unknown>>;
+}
+
 export interface AuditRow {
   id: number;
   at: string;

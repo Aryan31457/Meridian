@@ -416,6 +416,8 @@ class ConnectionManager:
             topics=topics,
             group_id=group_id,
             batch_size=batch_size,
+            source_connection_id=row.id,
+            source_cluster=bootstrap,
         )
         try:
             await worker.start_kafka()

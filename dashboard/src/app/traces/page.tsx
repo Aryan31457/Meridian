@@ -1,7 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { apiFetch, type RequestTraceRow } from "@/lib/api";
+import { Suspense, useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Database, Plus } from "lucide-react";
+import {
+  apiFetch,
+  apiRequest,
+  type RequestTraceRow,
+  type ServiceConnectionRow,
+} from "@/lib/api";
 
 const DEMO_TRACES: RequestTraceRow[] = [
   {
@@ -44,24 +52,51 @@ const DEMO_TRACES: RequestTraceRow[] = [
   },
 ];
 
-export default function TracesPage() {
+function TracesContent() {
+  const router = useRouter();
+  const sp = useSearchParams();
+  const [connectionId, setConnectionId] = useState(sp.get("connection_id") ?? "");
+  const [connections, setConnections] = useState<ServiceConnectionRow[]>([]);
   const [rows, setRows] = useState<RequestTraceRow[]>(DEMO_TRACES);
   const [modelFilter, setModelFilter] = useState("");
 
   useEffect(() => {
-    const q = modelFilter ? `?model=${encodeURIComponent(modelFilter)}` : "";
-    apiFetch<RequestTraceRow[]>(`/analytics/v1/requests${q}`, DEMO_TRACES).then((res) => {
-      if (res.live && res.data.length > 0) setRows(res.data);
+    setConnectionId(sp.get("connection_id") ?? "");
+  }, [sp]);
+
+  useEffect(() => {
+    apiRequest<ServiceConnectionRow[]>("/admin/v1/connections").then((res) => {
+      if (res.ok && res.data) {
+        setConnections(res.data);
+      }
     });
-  }, [modelFilter]);
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (modelFilter) params.set("model", modelFilter);
+    if (connectionId) params.set("connection_id", connectionId);
+    const q = params.toString() ? `?${params.toString()}` : "";
+    apiFetch<RequestTraceRow[]>(`/analytics/v1/requests${q}`, DEMO_TRACES).then((res) => {
+      if (res.live) {
+        setRows(connectionId || modelFilter ? res.data : res.data.length > 0 ? res.data : DEMO_TRACES);
+      }
+    });
+  }, [modelFilter, connectionId]);
+
+  function selectConn(nextId: string) {
+    setConnectionId(nextId);
+    const nextUrl = nextId ? `/traces?connection_id=${encodeURIComponent(nextId)}` : "/traces";
+    router.replace(nextUrl, { scroll: false });
+  }
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-6">
+    <div className="space-y-5">
+      <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold text-white">Trace Explorer</h1>
           <p className="text-sm text-slate-400">
-            Filter requests by model, trace ID, user, cache status, and guardrail actions.
+            Filter requests and Kafka-ingested telemetry by connection, model, trace ID, and guardrail actions.
           </p>
         </div>
         <input
@@ -71,6 +106,58 @@ export default function TracesPage() {
           onChange={(e) => setModelFilter(e.target.value)}
           className="rounded-lg border border-border bg-panel px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-400"
         />
+      </div>
+
+      {/* MongoDB-style Connection Scope Bar */}
+      <div className="rounded-xl border border-border bg-panel px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-slate-400 mr-1">
+            <Database className="h-3.5 w-3.5 text-sky-400" />
+            Connection Scope:
+          </span>
+          <button
+            type="button"
+            onClick={() => selectConn("")}
+            className={`rounded-lg px-2.5 py-1 text-xs border ${
+              !connectionId
+                ? "bg-sky-500/20 text-sky-300 border-sky-500/40 font-medium"
+                : "bg-slate-950 text-slate-400 border-border hover:text-white"
+            }`}
+          >
+            All Connections
+          </button>
+          {connections.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => selectConn(c.id)}
+              className={`inline-flex items-center gap-2 rounded-lg px-2.5 py-1 text-xs border ${
+                connectionId === c.id
+                  ? "bg-sky-500/20 text-white border-sky-400/60 font-medium"
+                  : "bg-slate-950 text-slate-300 border-border hover:text-white"
+              }`}
+            >
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: c.color || "#38bdf8" }}
+              />
+              <span>{c.name}</span>
+              <span className="text-[10px] font-mono text-slate-500">{c.connector_type}</span>
+            </button>
+          ))}
+        </div>
+
+        <Link
+          href={
+            connectionId
+              ? `/settings?connection_id=${encodeURIComponent(connectionId)}`
+              : "/settings?new=true"
+          }
+          className="inline-flex items-center gap-1 rounded-lg border border-border bg-slate-950 px-2.5 py-1 text-[11px] text-sky-300 hover:border-sky-500/40"
+        >
+          <Plus className="h-3 w-3" />
+          {connectionId ? "Inspect Connection" : "Add Connection"}
+        </Link>
       </div>
 
       <div className="rounded-xl border border-border bg-panel overflow-hidden">
@@ -120,9 +207,24 @@ export default function TracesPage() {
                 </td>
               </tr>
             ))}
+            {rows.length === 0 && (
+              <tr>
+                <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-400">
+                  No trace requests observed for this connection yet.
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
     </div>
+  );
+}
+
+export default function TracesPage() {
+  return (
+    <Suspense fallback={<div className="text-sm text-slate-400">Loading traces...</div>}>
+      <TracesContent />
+    </Suspense>
   );
 }

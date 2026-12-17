@@ -1,8 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
+  Activity,
+  ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Database,
   Pencil,
@@ -12,6 +18,7 @@ import {
   RefreshCw,
   Search,
   SlidersHorizontal,
+  Terminal,
   Trash2,
   X,
   XCircle,
@@ -19,8 +26,9 @@ import {
 } from "lucide-react";
 import {
   apiRequest,
-  type ConnectorTypeSchema,
+  type ConnectionExplorePayload,
   type ConnectionTestResult,
+  type ConnectorTypeSchema,
   type PluginHealthRow,
   type SchemaField,
   type ServiceConnectionRow,
@@ -98,7 +106,12 @@ function statusBadgeClass(status: string): string {
   }
 }
 
-export default function SettingsPluginsPage() {
+function SettingsContent() {
+  const router = useRouter();
+  const sp = useSearchParams();
+  const queryConnId = sp.get("connection_id") ?? "";
+  const queryNew = sp.get("new") === "true";
+
   const [activeTab, setActiveTab] = useState<"connections" | "plugins">("connections");
   const [connections, setConnections] = useState<ServiceConnectionRow[]>([]);
   const [connectorTypes, setConnectorTypes] =
@@ -108,14 +121,20 @@ export default function SettingsPluginsPage() {
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Filters
+  // Left-rail Compass selection & filters
   const [connSearch, setConnSearch] = useState("");
-  const [connCategory, setConnCategory] = useState("all");
+  const [selectedConnId, setSelectedConnId] = useState<string>(queryConnId);
+  const [exploreData, setExploreData] = useState<ConnectionExplorePayload | null>(null);
+  const [exploreLoading, setExploreLoading] = useState(false);
+  const [exploreSubTab, setExploreSubTab] = useState<"logs" | "spans" | "config">("logs");
+  const [expandedReqId, setExpandedReqId] = useState<string | null>(null);
+
+  // Plugin filters
   const [pluginKindFilter, setPluginKindFilter] = useState("all");
   const [pluginSearch, setPluginSearch] = useState("");
 
-  // MongoDB-Compass-style Connection Editor Drawer/Modal
-  const [editorOpen, setEditorOpen] = useState(false);
+  // MongoDB-Compass-style Connection Editor
+  const [editorOpen, setEditorOpen] = useState(queryNew);
   const [editingConnId, setEditingConnId] = useState<string | null>(null);
   const [connName, setConnName] = useState("");
   const [connType, setConnType] = useState("kafka");
@@ -150,16 +169,61 @@ export default function SettingsPluginsPage() {
     }
     if (connsRes.ok && connsRes.data) {
       setConnections(connsRes.data);
+      if (!selectedConnId && !queryNew && connsRes.data.length > 0) {
+        setSelectedConnId(queryConnId || connsRes.data[0].id);
+      }
     }
     if (pluginsRes.ok && pluginsRes.data) {
       setPlugins(pluginsRes.data);
     }
     setLoading(false);
+  }, [queryConnId, queryNew, selectedConnId]);
+
+  const loadExplore = useCallback(async (connId: string) => {
+    if (!connId) return;
+    setExploreLoading(true);
+    const res = await apiRequest<ConnectionExplorePayload>(
+      `/admin/v1/connections/${encodeURIComponent(connId)}/explore?limit=100`
+    );
+    setExploreLoading(false);
+    if (res.ok && res.data) {
+      setExploreData(res.data);
+    }
   }, []);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (queryConnId) {
+      setSelectedConnId(queryConnId);
+      setEditorOpen(false);
+      setActiveTab("connections");
+    }
+  }, [queryConnId]);
+
+  useEffect(() => {
+    if (queryNew) {
+      const schema = connectorTypes[0] ?? FALLBACK_CONNECTOR_TYPES[0];
+      setEditingConnId(null);
+      setConnName("");
+      setConnType(schema.connector_type);
+      setConnColor("#38bdf8");
+      setConnTags("");
+      setConnEnabled(true);
+      setConnConfig(defaultsForFields(schema.fields));
+      setDraftTestResult(null);
+      setEditorOpen(true);
+      setActiveTab("connections");
+    }
+  }, [queryNew, connectorTypes]);
+
+  useEffect(() => {
+    if (selectedConnId && !editorOpen) {
+      loadExplore(selectedConnId);
+    }
+  }, [selectedConnId, editorOpen, loadExplore]);
 
   const activeSchema = useMemo(
     () =>
@@ -168,6 +232,18 @@ export default function SettingsPluginsPage() {
       FALLBACK_CONNECTOR_TYPES[0],
     [connectorTypes, connType]
   );
+
+  const selectedConnection = useMemo(
+    () => connections.find((c) => c.id === selectedConnId) ?? null,
+    [connections, selectedConnId]
+  );
+
+  function selectConnection(conn: ServiceConnectionRow) {
+    setSelectedConnId(conn.id);
+    setEditorOpen(false);
+    setExpandedReqId(null);
+    router.replace(`/settings?connection_id=${encodeURIComponent(conn.id)}`, { scroll: false });
+  }
 
   function openNewConnection(presetType = "kafka") {
     const schema =
@@ -268,18 +344,21 @@ export default function SettingsPluginsPage() {
         });
 
     setSavingConn(false);
-    if (!res.ok) {
+    if (!res.ok || !res.data) {
       setBanner({ kind: "err", text: res.error || "Failed to save connection." });
       return;
     }
+    const saved = res.data;
     setEditorOpen(false);
     setBanner({
       kind: "ok",
       text: editingConnId
-        ? `Updated connection "${connName.trim()}".`
-        : `Saved connection "${connName.trim()}".`,
+        ? `Updated connection "${saved.name}".`
+        : `Saved & connected "${saved.name}".`,
     });
+    window.dispatchEvent(new Event("meridian:connections-changed"));
     await loadAll();
+    selectConnection(saved);
   }
 
   async function handleToggleConnection(row: ServiceConnectionRow) {
@@ -296,7 +375,9 @@ export default function SettingsPluginsPage() {
       kind: "ok",
       text: `${row.name} ${!row.enabled ? "enabled" : "disabled"}.`,
     });
+    window.dispatchEvent(new Event("meridian:connections-changed"));
     await loadAll();
+    await loadExplore(row.id);
   }
 
   async function handleTestSavedConnection(row: ServiceConnectionRow) {
@@ -317,7 +398,9 @@ export default function SettingsPluginsPage() {
         ? `"${row.name}" reachable in ${r.latency_ms}ms.`
         : `"${row.name}" check failed: ${r.error}`,
     });
+    window.dispatchEvent(new Event("meridian:connections-changed"));
     await loadAll();
+    await loadExplore(row.id);
   }
 
   async function handleDeleteConnection(row: ServiceConnectionRow) {
@@ -330,6 +413,11 @@ export default function SettingsPluginsPage() {
       return;
     }
     setBanner({ kind: "ok", text: `Deleted connection "${row.name}".` });
+    if (selectedConnId === row.id) {
+      setSelectedConnId("");
+      setExploreData(null);
+    }
+    window.dispatchEvent(new Event("meridian:connections-changed"));
     await loadAll();
   }
 
@@ -393,7 +481,6 @@ export default function SettingsPluginsPage() {
   const filteredConnections = useMemo(() => {
     const q = connSearch.trim().toLowerCase();
     return connections.filter((c) => {
-      if (connCategory !== "all" && c.category !== connCategory) return false;
       if (!q) return true;
       return (
         c.name.toLowerCase().includes(q) ||
@@ -402,7 +489,7 @@ export default function SettingsPluginsPage() {
         c.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [connections, connCategory, connSearch]);
+  }, [connections, connSearch]);
 
   const filteredPlugins = useMemo(() => {
     const q = pluginSearch.trim().toLowerCase();
@@ -422,23 +509,26 @@ export default function SettingsPluginsPage() {
     [plugins]
   );
 
+  const activeConn = exploreData?.connection ?? selectedConnection;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-white">
-            Connections & Plugin Modules
-          </h1>
+          <h1 className="text-2xl font-semibold text-white">Connections & Plugin Modules</h1>
           <p className="text-sm text-slate-400">
-            Configure named infrastructure connections (Kafka bootstrap clusters, ClickHouse, Redis,
-            OTel, providers) and modular Meridian plugins directly from the UI.
+            Select any saved Kafka, ClickHouse, Redis, or provider connection to inspect its live
+            logs and metrics — or add a new connection directly from the UI.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => loadAll()}
+            onClick={() => {
+              loadAll();
+              if (selectedConnId && !editorOpen) loadExplore(selectedConnId);
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-panel px-3 py-2 text-xs text-slate-300 hover:text-white"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -460,8 +550,7 @@ export default function SettingsPluginsPage() {
 
       {!live && (
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
-          Control Plane API is unreachable — displaying local connector schema definitions. Start
-          Control Plane on port 8001 to persist and test live connections.
+          Control Plane API is unreachable — displaying local connector schema definitions.
         </div>
       )}
 
@@ -492,7 +581,7 @@ export default function SettingsPluginsPage() {
           }`}
         >
           <Database className="h-4 w-4" />
-          Saved Connections ({connections.length})
+          Connections Workspace ({connections.length})
         </button>
         <button
           type="button"
@@ -508,383 +597,549 @@ export default function SettingsPluginsPage() {
         </button>
       </div>
 
-      {/* SAVED CONNECTIONS TAB */}
+      {/* MONGODB-COMPASS-STYLE SPLIT PANE */}
       {activeTab === "connections" && (
-        <div className="space-y-5">
-          {/* MongoDB-Compass-style Add / Edit Connection Form */}
-          {editorOpen && (
-            <form
-              onSubmit={handleSaveConnection}
-              className="rounded-xl border border-sky-500/40 bg-panel p-5 space-y-5"
-            >
-              <div className="flex items-center justify-between border-b border-border pb-3">
-                <div className="flex items-center gap-2">
-                  <Plug className="h-4 w-4 text-sky-400" />
-                  <h2 className="text-base font-semibold text-white">
-                    {editingConnId ? "Edit Saved Connection" : "New Connection"}
-                  </h2>
-                </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* LEFT PANE: Existing Connections */}
+          <div className="lg:col-span-4 xl:col-span-3 rounded-xl border border-border bg-panel overflow-hidden">
+            <div className="p-3.5 border-b border-border space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  Saved Connections
+                </span>
                 <button
                   type="button"
-                  onClick={() => setEditorOpen(false)}
-                  className="text-slate-400 hover:text-white"
+                  onClick={() => openNewConnection("kafka")}
+                  className="inline-flex items-center gap-1 rounded bg-sky-500/15 border border-sky-500/30 px-2 py-1 text-[11px] text-sky-300 hover:bg-sky-500/25"
                 >
-                  <X className="h-4 w-4" />
+                  <Plus className="h-3 w-3" />
+                  Add
                 </button>
               </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Connection Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={connName}
-                    onChange={(e) => setConnName(e.target.value)}
-                    placeholder="e.g. Prod Kafka Cluster"
-                    className="w-full rounded-lg border border-border bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Plugin / Connector Module
-                  </label>
-                  <select
-                    value={connType}
-                    disabled={Boolean(editingConnId)}
-                    onChange={(e) => handleConnectorTypeChange(e.target.value)}
-                    className="w-full rounded-lg border border-border bg-slate-950 px-3 py-2 text-sm text-white focus:border-sky-400 focus:outline-none disabled:opacity-60"
-                  >
-                    {connectorTypes.map((ct) => (
-                      <option key={ct.connector_type} value={ct.connector_type}>
-                        {ct.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Color Tag & Labels
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <div className="flex items-center gap-1.5">
-                      {COLOR_SWATCHES.map((sw) => (
-                        <button
-                          key={sw.value}
-                          type="button"
-                          title={sw.label}
-                          onClick={() => setConnColor(sw.value)}
-                          className={`h-6 w-6 rounded-full border-2 transition-transform ${
-                            connColor === sw.value
-                              ? "border-white scale-110"
-                              : "border-transparent opacity-70 hover:opacity-100"
-                          }`}
-                          style={{ backgroundColor: sw.value }}
-                        />
-                      ))}
-                    </div>
-                    <input
-                      type="text"
-                      value={connTags}
-                      onChange={(e) => setConnTags(e.target.value)}
-                      placeholder="prod, region-a"
-                      className="flex-1 rounded-lg border border-border bg-slate-950 px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
-                    />
-                  </div>
-                </div>
+              <div className="relative">
+                <Search className="h-3.5 w-3.5 text-slate-500 absolute left-2.5 top-2" />
+                <input
+                  type="text"
+                  value={connSearch}
+                  onChange={(e) => setConnSearch(e.target.value)}
+                  placeholder="Filter connections..."
+                  className="w-full rounded-lg border border-border bg-slate-950 pl-8 pr-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
+                />
               </div>
+            </div>
 
-              <p className="text-xs text-slate-400">{activeSchema.description}</p>
-
-              {/* Dynamic Schema Fields */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 rounded-lg border border-border bg-slate-950/60 p-4">
-                {activeSchema.fields.map((field) => {
-                  const val = connConfig[field.key];
-                  return (
-                    <div key={field.key}>
-                      <label className="block text-xs font-medium text-slate-300 mb-1">
-                        {field.label}
-                        {field.required ? " *" : ""}
-                      </label>
-                      {field.type === "boolean" ? (
-                        <label className="inline-flex items-center gap-2 text-xs text-slate-300 pt-1">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(val)}
-                            onChange={(e) =>
-                              setConnConfig((prev) => ({ ...prev, [field.key]: e.target.checked }))
-                            }
-                            className="rounded border-border bg-slate-900 text-sky-500"
-                          />
-                          <span>Enabled</span>
-                        </label>
-                      ) : field.type === "select" ? (
-                        <select
-                          value={String(val ?? field.default ?? "")}
-                          onChange={(e) =>
-                            setConnConfig((prev) => ({ ...prev, [field.key]: e.target.value }))
-                          }
-                          className="w-full rounded-lg border border-border bg-slate-900 px-3 py-2 text-xs text-white focus:border-sky-400 focus:outline-none"
-                        >
-                          {(field.options ?? []).map((opt) => (
-                            <option key={opt} value={opt}>
-                              {opt}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          type={
-                            field.type === "password"
-                              ? "password"
-                              : field.type === "number"
-                                ? "number"
-                                : "text"
-                          }
-                          required={Boolean(field.required)}
-                          value={String(val ?? "")}
-                          placeholder={field.placeholder || ""}
-                          onChange={(e) =>
-                            setConnConfig((prev) => ({
-                              ...prev,
-                              [field.key]:
-                                field.type === "number" ? Number(e.target.value) : e.target.value,
-                            }))
-                          }
-                          className="w-full rounded-lg border border-border bg-slate-900 px-3 py-2 font-mono text-xs text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
-                        />
-                      )}
-                      {field.description && (
-                        <p className="mt-1 text-[11px] text-slate-500">{field.description}</p>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              {draftTestResult && (
-                <div
-                  className={`rounded-lg border p-3 text-xs space-y-1 ${
-                    draftTestResult.ok
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
-                      : "border-rose-500/30 bg-rose-500/10 text-rose-200"
-                  }`}
-                >
-                  <div className="flex items-center gap-2 font-medium">
-                    {draftTestResult.ok ? (
-                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                    ) : (
-                      <XCircle className="h-4 w-4 text-rose-400" />
-                    )}
-                    <span>
-                      {draftTestResult.ok
-                        ? `Connection verified (${draftTestResult.latency_ms}ms)`
-                        : `Connection test failed: ${draftTestResult.error}`}
-                    </span>
-                  </div>
-                  {Object.keys(draftTestResult.details || {}).length > 0 && (
-                    <pre className="mt-1 overflow-x-auto text-[11px] text-slate-300 font-mono">
-                      {JSON.stringify(draftTestResult.details, null, 2)}
-                    </pre>
-                  )}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                <label className="inline-flex items-center gap-2 text-xs text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={connEnabled}
-                    onChange={(e) => setConnEnabled(e.target.checked)}
-                    className="rounded border-border bg-slate-900 text-sky-500"
-                  />
-                  <span>Activate / Monitor immediately upon saving</span>
-                </label>
-
-                <div className="flex items-center gap-2">
+            <div className="divide-y divide-border/70 max-h-[680px] overflow-y-auto">
+              {filteredConnections.map((conn) => {
+                const isSelected = !editorOpen && selectedConnId === conn.id;
+                return (
                   <button
+                    key={conn.id}
                     type="button"
-                    onClick={handleTestDraft}
-                    disabled={testingDraft}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs text-sky-300 hover:bg-sky-500/25 disabled:opacity-60"
-                  >
-                    <Zap className="h-3.5 w-3.5" />
-                    {testingDraft ? "Testing..." : "Test Connection"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditorOpen(false)}
-                    className="rounded-lg border border-border px-3 py-2 text-xs text-slate-300 hover:text-white"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={savingConn}
-                    className="rounded-lg bg-sky-500 px-4 py-2 text-xs font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-60"
-                  >
-                    {savingConn
-                      ? "Saving..."
-                      : editingConnId
-                        ? "Update Connection"
-                        : "Save Connection"}
-                  </button>
-                </div>
-              </div>
-            </form>
-          )}
-
-          {/* Filter Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {["all", "stream", "storage", "cache", "telemetry", "provider", "notifier"].map(
-                (cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setConnCategory(cat)}
-                    className={`rounded-lg px-2.5 py-1.5 text-xs capitalize transition-colors ${
-                      connCategory === cat
-                        ? "bg-sky-500/20 text-sky-300 border border-sky-500/30"
-                        : "bg-panel text-slate-400 border border-border hover:text-white"
+                    onClick={() => selectConnection(conn)}
+                    className={`w-full text-left flex items-stretch transition-colors ${
+                      isSelected ? "bg-sky-500/10" : "hover:bg-slate-800/40"
                     }`}
                   >
-                    {cat}
-                  </button>
-                )
-              )}
-            </div>
-
-            <div className="relative w-64">
-              <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={connSearch}
-                onChange={(e) => setConnSearch(e.target.value)}
-                placeholder="Filter connections..."
-                className="w-full rounded-lg border border-border bg-panel pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Saved Connection Cards */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {filteredConnections.map((conn) => (
-              <div
-                key={conn.id}
-                className="rounded-xl border border-border bg-panel overflow-hidden flex"
-              >
-                <div className="w-1.5 shrink-0" style={{ backgroundColor: conn.color || "#38bdf8" }} />
-                <div className="p-4 flex-1 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-semibold text-white">{conn.name}</h3>
-                        <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] font-mono text-sky-300">
+                    <div
+                      className="w-1.5 shrink-0"
+                      style={{ backgroundColor: conn.color || "#38bdf8" }}
+                    />
+                    <div className="p-3 flex-1 min-w-0 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-white truncate">
+                          {conn.name}
+                        </span>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] capitalize shrink-0 ${statusBadgeClass(
+                            conn.status
+                          )}`}
+                        >
+                          {conn.status}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                        <span className="font-mono truncate">
+                          {conn.summary_target || "configured"}
+                        </span>
+                        <span className="rounded bg-slate-950 px-1.5 py-0.5 text-[10px] font-mono text-sky-300 shrink-0">
                           {conn.connector_type}
                         </span>
                       </div>
-                      <div className="mt-1 font-mono text-xs text-slate-300 break-all">
-                        {conn.summary_target || "No endpoint configured"}
-                      </div>
                     </div>
+                  </button>
+                );
+              })}
 
-                    <span
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] capitalize ${statusBadgeClass(
-                        conn.status
-                      )}`}
-                    >
-                      {conn.status}
-                    </span>
+              {filteredConnections.length === 0 && (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  No matching connections.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* RIGHT PANE: New/Edit Form OR Selected Connection Inspector */}
+          <div className="lg:col-span-8 xl:col-span-9 space-y-4">
+            {editorOpen ? (
+              <form
+                onSubmit={handleSaveConnection}
+                className="rounded-xl border border-sky-500/40 bg-panel p-5 space-y-5"
+              >
+                <div className="flex items-center justify-between border-b border-border pb-3">
+                  <div className="flex items-center gap-2">
+                    <Plug className="h-4 w-4 text-sky-400" />
+                    <h2 className="text-base font-semibold text-white">
+                      {editingConnId ? "Edit Saved Connection" : "New Connection"}
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditorOpen(false)}
+                    className="text-slate-400 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Connection Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={connName}
+                      onChange={(e) => setConnName(e.target.value)}
+                      placeholder="e.g. Prod Kafka Cluster"
+                      className="w-full rounded-lg border border-border bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
+                    />
                   </div>
 
-                  {conn.tags.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {conn.tags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="rounded bg-slate-900 border border-border px-2 py-0.5 text-[10px] text-slate-400"
-                        >
-                          #{tag}
-                        </span>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Plugin / Connector Module
+                    </label>
+                    <select
+                      value={connType}
+                      disabled={Boolean(editingConnId)}
+                      onChange={(e) => handleConnectorTypeChange(e.target.value)}
+                      className="w-full rounded-lg border border-border bg-slate-950 px-3 py-2 text-sm text-white focus:border-sky-400 focus:outline-none disabled:opacity-60"
+                    >
+                      {connectorTypes.map((ct) => (
+                        <option key={ct.connector_type} value={ct.connector_type}>
+                          {ct.label}
+                        </option>
                       ))}
-                    </div>
-                  )}
+                    </select>
+                  </div>
 
-                  {conn.last_error && (
-                    <div className="rounded bg-rose-500/10 border border-rose-500/20 px-2.5 py-1.5 text-[11px] text-rose-300">
-                      {conn.last_error}
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
-                    <div className="text-[11px] text-slate-500">
-                      {conn.last_tested_at
-                        ? `Tested ${new Date(conn.last_tested_at).toLocaleString()}`
-                        : "Not tested yet"}
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleConnection(conn)}
-                        title={conn.enabled ? "Disable connection" : "Enable connection"}
-                        className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] border ${
-                          conn.enabled
-                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                            : "border-slate-700 bg-slate-900 text-slate-400"
-                        }`}
-                      >
-                        <Power className="h-3 w-3" />
-                        {conn.enabled ? "On" : "Off"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleTestSavedConnection(conn)}
-                        disabled={testingRowId === conn.id}
-                        className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-300 hover:bg-sky-500/20"
-                      >
-                        <Zap className="h-3 w-3" />
-                        {testingRowId === conn.id ? "..." : "Test"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEditConnection(conn, false)}
-                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] text-slate-300 hover:text-white"
-                      >
-                        <Pencil className="h-3 w-3" />
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEditConnection(conn, true)}
-                        title="Duplicate connection"
-                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] text-slate-300 hover:text-white"
-                      >
-                        <Copy className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteConnection(conn)}
-                        title="Delete connection"
-                        className="inline-flex items-center gap-1 rounded border border-rose-500/30 px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-500/10"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Color Tag & Labels
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
+                        {COLOR_SWATCHES.map((sw) => (
+                          <button
+                            key={sw.value}
+                            type="button"
+                            title={sw.label}
+                            onClick={() => setConnColor(sw.value)}
+                            className={`h-6 w-6 rounded-full border-2 transition-transform ${
+                              connColor === sw.value
+                                ? "border-white scale-110"
+                                : "border-transparent opacity-70 hover:opacity-100"
+                            }`}
+                            style={{ backgroundColor: sw.value }}
+                          />
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        value={connTags}
+                        onChange={(e) => setConnTags(e.target.value)}
+                        placeholder="prod, region-a"
+                        className="flex-1 rounded-lg border border-border bg-slate-950 px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
+                      />
                     </div>
                   </div>
                 </div>
-              </div>
-            ))}
 
-            {filteredConnections.length === 0 && (
-              <div className="col-span-full rounded-xl border border-dashed border-border bg-panel/50 p-8 text-center space-y-3">
+                <p className="text-xs text-slate-400">{activeSchema.description}</p>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 rounded-lg border border-border bg-slate-950/60 p-4">
+                  {activeSchema.fields.map((field) => {
+                    const val = connConfig[field.key];
+                    return (
+                      <div key={field.key}>
+                        <label className="block text-xs font-medium text-slate-300 mb-1">
+                          {field.label}
+                          {field.required ? " *" : ""}
+                        </label>
+                        {field.type === "boolean" ? (
+                          <label className="inline-flex items-center gap-2 text-xs text-slate-300 pt-1">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(val)}
+                              onChange={(e) =>
+                                setConnConfig((prev) => ({
+                                  ...prev,
+                                  [field.key]: e.target.checked,
+                                }))
+                              }
+                            />
+                            <span>Enabled</span>
+                          </label>
+                        ) : field.type === "select" ? (
+                          <select
+                            value={String(val ?? field.default ?? "")}
+                            onChange={(e) =>
+                              setConnConfig((prev) => ({ ...prev, [field.key]: e.target.value }))
+                            }
+                            className="w-full rounded-lg border border-border bg-slate-900 px-3 py-2 text-xs text-white"
+                          >
+                            {(field.options ?? []).map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type={
+                              field.type === "password"
+                                ? "password"
+                                : field.type === "number"
+                                  ? "number"
+                                  : "text"
+                            }
+                            required={Boolean(field.required)}
+                            value={String(val ?? "")}
+                            placeholder={field.placeholder || ""}
+                            onChange={(e) =>
+                              setConnConfig((prev) => ({
+                                ...prev,
+                                [field.key]:
+                                  field.type === "number" ? Number(e.target.value) : e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-lg border border-border bg-slate-900 px-3 py-2 font-mono text-xs text-white placeholder-slate-500"
+                          />
+                        )}
+                        {field.description && (
+                          <p className="mt-1 text-[11px] text-slate-500">{field.description}</p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {draftTestResult && (
+                  <div
+                    className={`rounded-lg border p-3 text-xs space-y-1 ${
+                      draftTestResult.ok
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                        : "border-rose-500/30 bg-rose-500/10 text-rose-200"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-medium">
+                      {draftTestResult.ok ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      ) : (
+                        <XCircle className="h-4 w-4 text-rose-400" />
+                      )}
+                      <span>
+                        {draftTestResult.ok
+                          ? `Connection verified (${draftTestResult.latency_ms}ms)`
+                          : `Connection test failed: ${draftTestResult.error}`}
+                      </span>
+                    </div>
+                    {Object.keys(draftTestResult.details || {}).length > 0 && (
+                      <pre className="mt-1 overflow-x-auto text-[11px] text-slate-300 font-mono">
+                        {JSON.stringify(draftTestResult.details, null, 2)}
+                      </pre>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={connEnabled}
+                      onChange={(e) => setConnEnabled(e.target.checked)}
+                    />
+                    <span>Activate / Monitor immediately upon saving</span>
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleTestDraft}
+                      disabled={testingDraft}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs text-sky-300 hover:bg-sky-500/25 disabled:opacity-60"
+                    >
+                      <Zap className="h-3.5 w-3.5" />
+                      {testingDraft ? "Testing..." : "Test Connection"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditorOpen(false)}
+                      className="rounded-lg border border-border px-3 py-2 text-xs text-slate-300 hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingConn}
+                      className="rounded-lg bg-sky-500 px-4 py-2 text-xs font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-60"
+                    >
+                      {savingConn
+                        ? "Saving..."
+                        : editingConnId
+                          ? "Update Connection"
+                          : "Save & Connect"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            ) : activeConn ? (
+              <>
+                <div className="rounded-xl border border-border bg-panel overflow-hidden">
+                  <div
+                    className="h-1.5 w-full"
+                    style={{ backgroundColor: activeConn.color || "#38bdf8" }}
+                  />
+                  <div className="p-5 space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div>
+                        <div className="flex items-center gap-2.5">
+                          <h2 className="text-lg font-semibold text-white">{activeConn.name}</h2>
+                          <span className="rounded bg-slate-950 border border-border px-2 py-0.5 text-[11px] font-mono text-sky-300">
+                            {activeConn.connector_type}
+                          </span>
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 text-[11px] capitalize ${statusBadgeClass(
+                              activeConn.status
+                            )}`}
+                          >
+                            {activeConn.status}
+                          </span>
+                        </div>
+                        <div className="mt-1 font-mono text-xs text-slate-300">
+                          {activeConn.summary_target || "No endpoint configured"}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleConnection(activeConn)}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs ${
+                            activeConn.enabled
+                              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                              : "border-slate-700 bg-slate-950 text-slate-400"
+                          }`}
+                        >
+                          <Power className="h-3.5 w-3.5" />
+                          {activeConn.enabled ? "Enabled" : "Disabled"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTestSavedConnection(activeConn)}
+                          disabled={testingRowId === activeConn.id}
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-xs text-sky-300 hover:bg-sky-500/20"
+                        >
+                          <Zap className="h-3.5 w-3.5" />
+                          {testingRowId === activeConn.id ? "Testing..." : "Test"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditConnection(activeConn, false)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditConnection(activeConn, true)}
+                          title="Duplicate"
+                          className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteConnection(activeConn)}
+                          title="Delete"
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {activeConn.last_error && (
+                      <div className="rounded-lg bg-rose-500/10 border border-rose-500/25 px-3 py-2 text-xs text-rose-300">
+                        {activeConn.last_error}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60 text-xs">
+                      <div className="flex items-center gap-4 text-slate-400">
+                        <span>
+                          Requests:{" "}
+                          <strong className="text-white">
+                            {exploreData?.summary.total_requests ?? 0}
+                          </strong>
+                        </span>
+                        <span>
+                          Error Rate:{" "}
+                          <strong className="text-rose-300">
+                            {((exploreData?.summary.error_rate ?? 0) * 100).toFixed(1)}%
+                          </strong>
+                        </span>
+                        <span>
+                          p95 Latency:{" "}
+                          <strong className="text-sky-300">
+                            {exploreData?.summary.latency_p95_ms ?? 0} ms
+                          </strong>
+                        </span>
+                      </div>
+
+                      <Link
+                        href={`/traces?connection_id=${encodeURIComponent(activeConn.id)}`}
+                        className="inline-flex items-center gap-1 rounded-lg border border-border bg-slate-950 px-2.5 py-1 text-sky-300 hover:border-sky-500/40"
+                      >
+                        <Activity className="h-3.5 w-3.5" />
+                        Open in Trace Explorer
+                        <ArrowUpRight className="h-3 w-3" />
+                      </Link>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Sub-tabs */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {[
+                      {
+                        key: "logs",
+                        label: `Kafka / Request Logs (${exploreData?.requests.length ?? 0})`,
+                        icon: Terminal,
+                      },
+                      {
+                        key: "spans",
+                        label: `Span Telemetry (${exploreData?.spans.length ?? 0})`,
+                        icon: Activity,
+                      },
+                      { key: "config", label: "Connection Config", icon: SlidersHorizontal },
+                    ].map(({ key, label, icon: Icon }) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setExploreSubTab(key as "logs" | "spans" | "config")}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs border ${
+                          exploreSubTab === key
+                            ? "bg-sky-500/15 text-sky-300 border-sky-500/30 font-medium"
+                            : "bg-panel text-slate-400 border-border hover:text-white"
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => loadExplore(activeConn.id)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-panel px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${exploreLoading ? "animate-spin" : ""}`} />
+                    Reload
+                  </button>
+                </div>
+
+                {exploreSubTab === "logs" && (
+                  <div className="rounded-xl border border-border bg-panel overflow-hidden divide-y divide-border/70">
+                    {(exploreData?.requests ?? []).map((req) => {
+                      const expanded = expandedReqId === req.request_id;
+                      return (
+                        <div key={req.request_id} className="p-3 hover:bg-slate-800/30">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedReqId(expanded ? null : req.request_id)}
+                            className="w-full text-left flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2">
+                              {expanded ? (
+                                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                              )}
+                              <span className="font-mono text-sky-300">
+                                {req.request_id.slice(0, 14)}
+                              </span>
+                              <span className="text-white">{req.model}</span>
+                              <span className="rounded bg-slate-950 border border-border px-1.5 py-0.5 text-[10px] text-slate-300">
+                                {req.provider}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                              <span>{req.latency_ms} ms</span>
+                              <span>${Number(req.cost_usd).toFixed(5)}</span>
+                              <span>{req.ts}</span>
+                            </div>
+                          </button>
+                          {expanded && (
+                            <pre className="mt-2 ml-5 rounded-lg border border-border bg-slate-950 p-3 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-60">
+                              {JSON.stringify(req, null, 2)}
+                            </pre>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {!exploreLoading && (exploreData?.requests ?? []).length === 0 && (
+                      <div className="p-8 text-center text-xs text-slate-400">
+                        No ingested events recorded for{" "}
+                        <span className="font-semibold text-white">{activeConn.name}</span> yet.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {exploreSubTab === "spans" && (
+                  <div className="rounded-xl border border-border bg-panel p-4 space-y-2">
+                    {(exploreData?.spans ?? []).map((spItem, idx) => (
+                      <pre
+                        key={idx}
+                        className="rounded-lg border border-border bg-slate-950 p-3 text-[11px] font-mono text-slate-300 overflow-x-auto"
+                      >
+                        {JSON.stringify(spItem, null, 2)}
+                      </pre>
+                    ))}
+                    {(exploreData?.spans ?? []).length === 0 && (
+                      <div className="py-6 text-center text-xs text-slate-400">
+                        No span events observed for this connection yet.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {exploreSubTab === "config" && (
+                  <pre className="rounded-xl border border-border bg-panel p-4 text-xs font-mono text-slate-300 overflow-x-auto">
+                    {JSON.stringify(activeConn.config, null, 2)}
+                  </pre>
+                )}
+              </>
+            ) : (
+              <div className="rounded-xl border border-dashed border-border bg-panel/50 p-10 text-center space-y-3">
                 <p className="text-sm text-slate-400">
-                  No saved connections match the current filter.
+                  Select a saved connection on the left or create a new Kafka / infrastructure
+                  connection.
                 </p>
                 <button
                   type="button"
@@ -892,7 +1147,7 @@ export default function SettingsPluginsPage() {
                   className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-medium text-slate-950 hover:bg-sky-400"
                 >
                   <Plus className="h-4 w-4" />
-                  Add Kafka / Service Connection
+                  New Connection
                 </button>
               </div>
             )}
@@ -1004,7 +1259,6 @@ export default function SettingsPluginsPage() {
                             type="checkbox"
                             checked={pluginDraftEnabled}
                             onChange={(e) => setPluginDraftEnabled(e.target.checked)}
-                            className="rounded border-border bg-slate-900 text-sky-500"
                           />
                           <span>Module Active</span>
                         </label>
@@ -1110,5 +1364,13 @@ export default function SettingsPluginsPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function SettingsPluginsPage() {
+  return (
+    <Suspense fallback={<div className="text-sm text-slate-400">Loading connections...</div>}>
+      <SettingsContent />
+    </Suspense>
   );
 }

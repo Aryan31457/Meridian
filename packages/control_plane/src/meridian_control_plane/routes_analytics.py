@@ -32,9 +32,14 @@ async def analytics_summary(
     request: Request,
     project_id: str | None = Query(default=None),
     prompt_version: int | None = Query(default=None),
+    connection_id: str | None = Query(default=None),
     _actor: ActorContext = Depends(require_permission("read")),
 ) -> dict[str, Any]:
-    return _store(request).query_summary(project_id=project_id, prompt_version=prompt_version)
+    return _store(request).query_summary(
+        project_id=project_id,
+        prompt_version=prompt_version,
+        connection_id=connection_id,
+    )
 
 
 @router.get("/requests")
@@ -45,6 +50,7 @@ async def analytics_requests(
     status_code: int | None = Query(default=None),
     end_user: str | None = Query(default=None),
     request_id: str | None = Query(default=None),
+    connection_id: str | None = Query(default=None),
     limit: int = Query(default=50, le=200),
     offset: int = Query(default=0, ge=0),
     _actor: ActorContext = Depends(require_permission("read")),
@@ -55,6 +61,7 @@ async def analytics_requests(
         status_code=status_code,
         end_user=end_user,
         request_id=request_id,
+        connection_id=connection_id,
         limit=limit,
         offset=offset,
     )
