@@ -357,3 +357,44 @@ class AuditLog(Base):
     target_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     diff: Mapped[dict[str, Any] | None] = mapped_column(JSONVariant, nullable=True)
     request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class PluginModuleConfig(Base):
+    """Persisted enablement and runtime configuration for a Meridian plugin module."""
+
+    __tablename__ = "plugin_module_configs"
+    __table_args__ = (UniqueConstraint("plugin_kind", "plugin_name", name="uq_plugin_kind_name"),)
+
+    id: Mapped[str] = mapped_column(UUIDStr(), primary_key=True, default=_uuid_str)
+    plugin_kind: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    plugin_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    config: Mapped[dict[str, Any]] = mapped_column(JSONVariant, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class ServiceConnection(Base):
+    """MongoDB-style named connection profile for Kafka, ClickHouse, Redis, providers, or sinks."""
+
+    __tablename__ = "service_connections"
+    __table_args__ = (UniqueConstraint("name", name="uq_service_connection_name"),)
+
+    id: Mapped[str] = mapped_column(UUIDStr(), primary_key=True, default=_uuid_str)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    connector_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    category: Mapped[str] = mapped_column(String(32), default="stream", nullable=False)
+    color: Mapped[str] = mapped_column(String(32), default="#38bdf8", nullable=False)
+    tags: Mapped[list[str]] = mapped_column(StringArray(), default=list, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    config: Mapped[dict[str, Any]] = mapped_column(JSONVariant, default=dict, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="untested", nullable=False)
+    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )

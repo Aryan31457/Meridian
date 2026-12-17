@@ -257,10 +257,14 @@ class IngestWorker:
         store: AnalyticsStore,
         *,
         bootstrap_servers: str = "localhost:9092",
+        topics: list[str] | None = None,
+        group_id: str = "meridian-ingest-workers",
         batch_size: int = 1000,
     ) -> None:
         self.store = store
         self.bootstrap_servers = bootstrap_servers
+        self.topics = topics or ["meridian.requests", "meridian.spans"]
+        self.group_id = group_id
         self.batch_size = batch_size
         self._consumer: Any = None
         self._task: asyncio.Task[None] | None = None
@@ -289,10 +293,9 @@ class IngestWorker:
         from aiokafka import AIOKafkaConsumer
 
         self._consumer = AIOKafkaConsumer(
-            "meridian.requests",
-            "meridian.spans",
+            *self.topics,
             bootstrap_servers=self.bootstrap_servers,
-            group_id="meridian-ingest-workers",
+            group_id=self.group_id,
             enable_auto_commit=False,
         )
         await self._consumer.start()

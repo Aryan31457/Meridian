@@ -13,6 +13,7 @@ from meridian_common.settings import MeridianSettings
 from meridian_ingest import AnalyticsStore, IngestWorker
 from meridian_plugins.registry import PluginRegistry
 
+from meridian_control_plane.connections import ConnectionManager
 from meridian_control_plane.rbac import ControlPlaneRateLimiter
 from meridian_control_plane.repository import ControlPlaneRepository
 from meridian_control_plane.routes_admin import router as admin_router
@@ -36,6 +37,7 @@ def create_control_plane_app(
         reg.register_builtins()
     analytics_store = analytics or AnalyticsStore(cfg)
     ingest_worker = IngestWorker(analytics_store, bootstrap_servers=cfg.kafka_bootstrap_servers)
+    conn_mgr = ConnectionManager(cfg, analytics_store, primary_worker=ingest_worker)
     alert_engine = AlertEngine(reg)
     cp_limiter = ControlPlaneRateLimiter()
 
@@ -43,17 +45,14 @@ def create_control_plane_app(
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await db_mgr.create_schema()
         await reg.setup_all()
+        await conn_mgr.load_plugin_configs(repo, reg)
+        await conn_mgr.seed_defaults(repo)
         analytics_store.connect_clickhouse()
-        if cfg.kafka_enabled:
-            try:
-                await ingest_worker.start_kafka()
-            except Exception as exc:
-                structlog.get_logger(__name__).warning("kafka_start_failed", error=str(exc))
+        await conn_mgr.sync_all(repo)
         try:
             yield
         finally:
-            if cfg.kafka_enabled:
-                await ingest_worker.stop_kafka()
+            await conn_mgr.stop_all()
             await reg.teardown_all()
             await db_mgr.close()
 
@@ -71,6 +70,7 @@ def create_control_plane_app(
     app.state.registry = reg
     app.state.analytics = analytics_store
     app.state.ingest_worker = ingest_worker
+    app.state.connection_manager = conn_mgr
     app.state.alert_engine = alert_engine
     app.state.cp_limiter = cp_limiter
 

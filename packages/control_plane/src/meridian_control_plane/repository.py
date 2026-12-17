@@ -14,6 +14,7 @@ from meridian_common.db.models import (
     GuardrailPolicy,
     Membership,
     Org,
+    PluginModuleConfig,
     Project,
     Prompt,
     PromptDeployment,
@@ -21,6 +22,7 @@ from meridian_common.db.models import (
     ProviderCredential,
     RateLimit,
     RoutingPolicy,
+    ServiceConnection,
     User,
 )
 from meridian_common.db.session import DatabaseManager
@@ -583,3 +585,189 @@ class ControlPlaneRepository:
             if org_id:
                 stmt = stmt.where(AuditLog.org_id == org_id)
             return list((await sess.execute(stmt)).scalars().all())
+
+    async def list_plugin_configs(self) -> list[PluginModuleConfig]:
+        async with self.db.session() as sess:
+            stmt = select(PluginModuleConfig).order_by(
+                PluginModuleConfig.plugin_kind, PluginModuleConfig.plugin_name
+            )
+            return list((await sess.execute(stmt)).scalars().all())
+
+    async def upsert_plugin_config(
+        self,
+        plugin_kind: str,
+        plugin_name: str,
+        *,
+        enabled: bool,
+        config: dict[str, Any],
+        actor: str = "system",
+    ) -> PluginModuleConfig:
+        async with self.db.session() as sess:
+            row = (
+                await sess.execute(
+                    select(PluginModuleConfig).where(
+                        PluginModuleConfig.plugin_kind == plugin_kind,
+                        PluginModuleConfig.plugin_name == plugin_name,
+                    )
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                row = PluginModuleConfig(
+                    plugin_kind=plugin_kind,
+                    plugin_name=plugin_name,
+                    enabled=enabled,
+                    config=config,
+                )
+                sess.add(row)
+            else:
+                row.enabled = enabled
+                row.config = config
+                row.updated_at = datetime.now(UTC)
+            await sess.flush()
+            await self.write_audit(
+                sess,
+                org_id=None,
+                actor=actor,
+                action="plugin.configure",
+                target_type="plugin",
+                target_id=f"{plugin_kind}:{plugin_name}",
+                diff={"enabled": enabled, "keys": sorted(config.keys())},
+            )
+            return row
+
+    async def list_connections(self) -> list[ServiceConnection]:
+        async with self.db.session() as sess:
+            stmt = select(ServiceConnection).order_by(ServiceConnection.created_at.asc())
+            return list((await sess.execute(stmt)).scalars().all())
+
+    async def get_connection(self, conn_id: str) -> ServiceConnection | None:
+        async with self.db.session() as sess:
+            return (
+                await sess.execute(select(ServiceConnection).where(ServiceConnection.id == conn_id))
+            ).scalar_one_or_none()
+
+    async def create_connection(
+        self,
+        *,
+        name: str,
+        connector_type: str,
+        category: str,
+        color: str,
+        tags: list[str],
+        enabled: bool,
+        config: dict[str, Any],
+        status: str = "untested",
+        last_error: str | None = None,
+        actor: str = "system",
+    ) -> ServiceConnection:
+        async with self.db.session() as sess:
+            existing = (
+                await sess.execute(select(ServiceConnection).where(ServiceConnection.name == name))
+            ).scalar_one_or_none()
+            if existing is not None:
+                raise ValueError(f"Connection named '{name}' already exists")
+            row = ServiceConnection(
+                name=name,
+                connector_type=connector_type,
+                category=category,
+                color=color,
+                tags=tags,
+                enabled=enabled,
+                config=config,
+                status=status,
+                last_error=last_error,
+            )
+            sess.add(row)
+            await sess.flush()
+            await self.write_audit(
+                sess,
+                org_id=None,
+                actor=actor,
+                action="connection.create",
+                target_type="service_connection",
+                target_id=row.id,
+                diff={"name": name, "connector_type": connector_type, "enabled": enabled},
+            )
+            return row
+
+    async def update_connection(
+        self,
+        conn_id: str,
+        *,
+        name: str | None = None,
+        color: str | None = None,
+        tags: list[str] | None = None,
+        enabled: bool | None = None,
+        config: dict[str, Any] | None = None,
+        status: str | None = None,
+        last_tested_at: datetime | None = None,
+        last_error: str | None = None,
+        clear_error: bool = False,
+        actor: str = "system",
+    ) -> ServiceConnection | None:
+        async with self.db.session() as sess:
+            row = (
+                await sess.execute(select(ServiceConnection).where(ServiceConnection.id == conn_id))
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            if name is not None and name != row.name:
+                dup = (
+                    await sess.execute(
+                        select(ServiceConnection).where(
+                            ServiceConnection.name == name,
+                            ServiceConnection.id != conn_id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if dup is not None:
+                    raise ValueError(f"Connection named '{name}' already exists")
+                row.name = name
+            if color is not None:
+                row.color = color
+            if tags is not None:
+                row.tags = tags
+            if enabled is not None:
+                row.enabled = enabled
+            if config is not None:
+                row.config = config
+            if status is not None:
+                row.status = status
+            if last_tested_at is not None:
+                row.last_tested_at = last_tested_at
+            if clear_error:
+                row.last_error = None
+            elif last_error is not None:
+                row.last_error = last_error
+            row.updated_at = datetime.now(UTC)
+            await sess.flush()
+            await self.write_audit(
+                sess,
+                org_id=None,
+                actor=actor,
+                action="connection.update",
+                target_type="service_connection",
+                target_id=row.id,
+                diff={"name": row.name, "enabled": row.enabled},
+            )
+            return row
+
+    async def delete_connection(self, conn_id: str, *, actor: str = "system") -> bool:
+        async with self.db.session() as sess:
+            row = (
+                await sess.execute(select(ServiceConnection).where(ServiceConnection.id == conn_id))
+            ).scalar_one_or_none()
+            if row is None:
+                return False
+            name = row.name
+            await sess.delete(row)
+            await self.write_audit(
+                sess,
+                org_id=None,
+                actor=actor,
+                action="connection.delete",
+                target_type="service_connection",
+                target_id=conn_id,
+                diff={"name": name},
+            )
+            return True

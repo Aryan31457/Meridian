@@ -13,6 +13,7 @@ from meridian_common.db.models import (
     GuardrailPolicy,
     Membership,
     Org,
+    PluginModuleConfig,
     Project,
     Prompt,
     PromptDeployment,
@@ -20,6 +21,7 @@ from meridian_common.db.models import (
     ProviderCredential,
     RateLimit,
     RoutingPolicy,
+    ServiceConnection,
     User,
 )
 from meridian_common.db.session import DatabaseManager
@@ -40,6 +42,7 @@ __all__ = [
     "GuardrailPolicy",
     "Membership",
     "Org",
+    "PluginModuleConfig",
     "Project",
     "Prompt",
     "PromptDeployment",
@@ -47,5 +50,6 @@ __all__ = [
     "ProviderCredential",
     "RateLimit",
     "RoutingPolicy",
+    "ServiceConnection",
     "User",
 ]

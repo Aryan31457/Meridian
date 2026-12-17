@@ -1,12 +1,18 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from meridian_common.plugins import PluginKind
 from meridian_plugins.notifiers.notifiers import validate_public_url
 from pydantic import BaseModel, Field
 
+from meridian_control_plane.connections import (
+    CONNECTOR_TYPES,
+    ConnectionManager,
+    merge_connection_secrets,
+)
 from meridian_control_plane.rbac import ActorContext, require_permission
 from meridian_control_plane.repository import ControlPlaneRepository
 
@@ -90,8 +96,40 @@ class CreateAlertRuleReq(BaseModel):
     channels: list[dict[str, Any]]
 
 
+class ConfigurePluginReq(BaseModel):
+    enabled: bool = True
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class CreateConnectionReq(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    connector_type: str = Field(min_length=1, max_length=64)
+    category: str = Field(default="stream", max_length=32)
+    color: str = Field(default="#38bdf8", max_length=32)
+    tags: list[str] = Field(default_factory=list)
+    enabled: bool = True
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class UpdateConnectionReq(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    color: str | None = Field(default=None, max_length=32)
+    tags: list[str] | None = None
+    enabled: bool | None = None
+    config: dict[str, Any] | None = None
+
+
+class TestConnectionReq(BaseModel):
+    connector_type: str = Field(min_length=1, max_length=64)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
 def _repo(request: Request) -> ControlPlaneRepository:
     return request.app.state.repo  # type: ignore[no-any-return]
+
+
+def _conn_mgr(request: Request) -> ConnectionManager:
+    return request.app.state.connection_manager  # type: ignore[no-any-return]
 
 
 @router.post("/orgs")
@@ -410,3 +448,158 @@ async def list_plugins(
     actor: ActorContext = Depends(require_permission("read")),
 ) -> list[dict[str, Any]]:
     return await request.app.state.registry.health_report()  # type: ignore[no-any-return]
+
+
+@router.put("/plugins/{kind}/{name}")
+async def configure_plugin(
+    kind: PluginKind,
+    name: str,
+    body: ConfigurePluginReq,
+    request: Request,
+    actor: ActorContext = Depends(require_permission("write_policies")),
+) -> dict[str, Any]:
+    reg = request.app.state.registry
+    try:
+        await reg.configure_plugin(kind, name, enabled=body.enabled, config=body.config)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    full_cfg = reg.get_plugin_config(kind, name)
+    await _repo(request).upsert_plugin_config(
+        kind, name, enabled=body.enabled, config=full_cfg, actor=actor.actor
+    )
+    rows = await reg.health_report()
+    for row in rows:
+        if row["kind"] == kind and row["name"] == name:
+            return row
+    return {"kind": kind, "name": name, "enabled": body.enabled}
+
+
+@router.get("/connector-types")
+async def list_connector_types(
+    actor: ActorContext = Depends(require_permission("read")),
+) -> list[dict[str, Any]]:
+    return CONNECTOR_TYPES
+
+
+@router.get("/connections")
+async def list_connections(
+    request: Request,
+    actor: ActorContext = Depends(require_permission("read")),
+) -> list[dict[str, Any]]:
+    mgr = _conn_mgr(request)
+    rows = await _repo(request).list_connections()
+    return [mgr.serialize_connection(r) for r in rows]
+
+
+@router.post("/connections/test")
+async def test_connection_payload(
+    body: TestConnectionReq,
+    request: Request,
+    actor: ActorContext = Depends(require_permission("read")),
+) -> dict[str, Any]:
+    return await _conn_mgr(request).test_connection(body.connector_type, body.config)
+
+
+@router.post("/connections")
+async def create_connection(
+    body: CreateConnectionReq,
+    request: Request,
+    actor: ActorContext = Depends(require_permission("write_policies")),
+) -> dict[str, Any]:
+    schema = next((c for c in CONNECTOR_TYPES if c["connector_type"] == body.connector_type), None)
+    if schema is None:
+        raise HTTPException(status_code=400, detail=f"Unknown connector_type: {body.connector_type}")
+    try:
+        row = await _repo(request).create_connection(
+            name=body.name.strip(),
+            connector_type=body.connector_type,
+            category=schema["category"],
+            color=body.color,
+            tags=body.tags,
+            enabled=body.enabled,
+            config=body.config,
+            status="untested" if body.enabled else "disabled",
+            actor=actor.actor,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    mgr = _conn_mgr(request)
+    await mgr.apply_connection(row)
+    return mgr.serialize_connection(row)
+
+
+@router.patch("/connections/{conn_id}")
+async def update_connection(
+    conn_id: str,
+    body: UpdateConnectionReq,
+    request: Request,
+    actor: ActorContext = Depends(require_permission("write_policies")),
+) -> dict[str, Any]:
+    repo = _repo(request)
+    existing = await repo.get_connection(conn_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    merged_cfg = (
+        merge_connection_secrets(existing.connector_type, dict(existing.config or {}), body.config)
+        if body.config is not None
+        else None
+    )
+    try:
+        updated = await repo.update_connection(
+            conn_id,
+            name=body.name.strip() if body.name else None,
+            color=body.color,
+            tags=body.tags,
+            enabled=body.enabled,
+            config=merged_cfg,
+            actor=actor.actor,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    mgr = _conn_mgr(request)
+    await mgr.apply_connection(updated)
+    return mgr.serialize_connection(updated)
+
+
+@router.delete("/connections/{conn_id}")
+async def delete_connection(
+    conn_id: str,
+    request: Request,
+    actor: ActorContext = Depends(require_permission("write_policies")),
+) -> dict[str, Any]:
+    mgr = _conn_mgr(request)
+    await mgr.stop_connection(conn_id)
+    deleted = await _repo(request).delete_connection(conn_id, actor=actor.actor)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    return {"id": conn_id, "deleted": True}
+
+
+@router.post("/connections/{conn_id}/test")
+async def test_saved_connection(
+    conn_id: str,
+    request: Request,
+    actor: ActorContext = Depends(require_permission("read")),
+) -> dict[str, Any]:
+    repo = _repo(request)
+    row = await repo.get_connection(conn_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    mgr = _conn_mgr(request)
+    result = await mgr.test_connection(row.connector_type, dict(row.config or {}))
+
+    await repo.update_connection(
+        conn_id,
+        status=result["status"],
+        last_tested_at=datetime.now(UTC),
+        last_error=result["error"],
+        clear_error=result["ok"],
+        actor=actor.actor,
+    )
+    updated = await repo.get_connection(conn_id)
+    return {
+        "result": result,
+        "connection": mgr.serialize_connection(updated) if updated else None,
+    }

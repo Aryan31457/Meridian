@@ -201,6 +201,32 @@ CREATE TABLE IF NOT EXISTS audit_log (
   request_id TEXT
 );
 
+CREATE TABLE IF NOT EXISTS plugin_module_configs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  plugin_kind TEXT NOT NULL,
+  plugin_name TEXT NOT NULL,
+  enabled BOOLEAN NOT NULL DEFAULT true,
+  config JSONB NOT NULL DEFAULT '{}',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (plugin_kind, plugin_name)
+);
+
+CREATE TABLE IF NOT EXISTS service_connections (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL UNIQUE,
+  connector_type TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'stream',
+  color TEXT NOT NULL DEFAULT '#38bdf8',
+  tags TEXT[] NOT NULL DEFAULT '{}',
+  enabled BOOLEAN NOT NULL DEFAULT true,
+  config JSONB NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'untested',
+  last_tested_at TIMESTAMPTZ,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Defense-in-depth Row-Level Security policy on tenant-owned tables
 ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
 DO $$

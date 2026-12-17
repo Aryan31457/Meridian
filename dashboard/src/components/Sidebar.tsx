@@ -21,7 +21,7 @@ const NAV_ITEMS = [
   { href: "/evals", label: "Evals & CI Gate", icon: FlaskConical },
   { href: "/policies", label: "Budgets & Routing", icon: Database },
   { href: "/guardrails", label: "Guardrails & Audit", icon: ShieldAlert },
-  { href: "/settings", label: "Keys & Plugins", icon: KeyRound },
+  { href: "/settings", label: "Connections & Plugins", icon: KeyRound },
 ];
 
 export function Sidebar() {

@@ -25,7 +25,9 @@ class TopicBlocklistGuardrail:
     async def setup(self, config: dict[str, Any]) -> None:
         terms = config.get("blocked_terms")
         if isinstance(terms, list):
-            self._blocked_terms = [str(t) for t in terms]
+            self._blocked_terms = [str(t).strip() for t in terms if str(t).strip()]
+        elif isinstance(terms, str):
+            self._blocked_terms = [t.strip() for t in terms.split(",") if t.strip()]
 
     async def health_check(self) -> bool:
         return True
